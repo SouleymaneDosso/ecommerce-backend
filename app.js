@@ -73,7 +73,7 @@ app.use("/api/user", userRoutes);
 app.use("/api/compte", compteClient);
 app.use("/api/auth", resetPassword);
 app.use("/api", commandeRoutes);
-app.use("/api/admin", singnupdmin);
+app.use("/api/administrateur/dossoSouleymanedevopluxenumacreateAdMiN", singnupdmin);
 app.use("/api/produits", produitsAdmin);
 app.use("/api/produits", produitsClient);
 app.use("/api/favorites", favorites);

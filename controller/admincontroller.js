@@ -4,17 +4,40 @@ const jwt = require("jsonwebtoken");
 
 exports.signup = async (req, res, next) => {
   try {
-    const worl = await bcrypt.hash(req.body.password, 10);
-    const admin = new Admin({
-      username: req.body.username,
-      password: worl,
+    // Vérifier si un administrateur existe déjà
+    const adminExist = await Admin.findOne();
+
+    if (adminExist) {
+      return res.status(403).json({
+        message: "Un administrateur existe déjà. Création interdite."
+      });
+    }
+
+    // Vérifier si le nom d'utilisateur est déjà utilisé
+    const usernameExist = await Admin.findOne({
+      username: req.body.username
     });
 
-    const save = await admin.save();
-    if (!save) {
-      return console.log("identifiant incorrect !");
+    if (usernameExist) {
+      return res.status(400).json({
+        message: "Nom d'utilisateur déjà utilisé"
+      });
     }
-    res.status(201).json({ message: "utilisateur créé !" });
+
+    // Hasher le mot de passe
+    const hashedPassword = await bcrypt.hash(req.body.password, 10);
+
+    const admin = new Admin({
+      username: req.body.username,
+      password: hashedPassword
+    });
+
+    await admin.save();
+
+    res.status(201).json({
+      message: "Administrateur créé avec succès !"
+    });
+
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

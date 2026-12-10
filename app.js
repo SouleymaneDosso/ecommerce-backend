@@ -82,6 +82,24 @@ app.get("/sitemap.xml", async (req, res) => {
       .select("_id updatedAt")
       .lean();
 
+    const pagesStatiques = [
+      "/",
+      "/homme",
+      "/femme",
+      "/enfant",
+      "/collections",
+      "/new",
+      "/promo",
+    ];
+
+    const urlsStatiques = pagesStatiques.map(
+      (page) => `
+  <url>
+    <loc>${BASE_URL}${page === "/" ? "/" : page}</loc>
+  </url>
+`,
+    );
+
     const urls = produits.map((produit) => {
       const lastmod = produit.updatedAt
         ? new Date(produit.updatedAt).toISOString()
@@ -97,16 +115,13 @@ app.get("/sitemap.xml", async (req, res) => {
 
     const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
       <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-        <url>
-          <loc>${BASE_URL}/</loc>
-        </url>
-        ${urls.join("")}
+        ${urlsStatiques.join("")}
+${urls.join("")}
       </urlset>
     `;
 
     res.set("Content-Type", "application/xml; charset=utf-8");
     res.status(200).send(sitemap);
-
   } catch (error) {
     console.error("Erreur sitemap NUMA :", error);
     res.status(500).send("Erreur lors de la génération du sitemap");
@@ -120,7 +135,10 @@ app.use("/api/user", userRoutes);
 app.use("/api/compte", compteClient);
 app.use("/api/auth", resetPassword);
 app.use("/api", commandeRoutes);
-app.use("/api/administrateur/dossoSouleymanedevopluxenumacreateAdMiN", singnupdmin);
+app.use(
+  "/api/administrateur/dossoSouleymanedevopluxenumacreateAdMiN",
+  singnupdmin,
+);
 app.use("/api/produits", produitsAdmin);
 app.use("/api/produits", produitsClient);
 app.use("/api/favorites", favorites);

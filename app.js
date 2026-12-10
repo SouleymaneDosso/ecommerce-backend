@@ -3,6 +3,7 @@ const express = require("express");
 const mongoose = require("mongoose");
 const cors = require("cors");
 const cookieParser = require("cookie-parser");
+const Produits = require("./models/produits");
 const app = express();
 app.set("trust proxy", 1);
 // ===============================
@@ -66,6 +67,52 @@ app.use(
 app.use(express.json({ limit: "10mb" })); // 10 MB
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 app.use(cookieParser());
+
+const BASE_URL = "https://www.numa.luxe";
+
+// =====================================
+// SITEMAP XML — PRODUITS NUMA
+// =====================================
+
+app.get("/sitemap.xml", async (req, res) => {
+  try {
+    const produits = await Produits.find({
+      disponible: true,
+    })
+      .select("_id updatedAt")
+      .lean();
+
+    const urls = produits.map((produit) => {
+      const lastmod = produit.updatedAt
+        ? new Date(produit.updatedAt).toISOString()
+        : new Date().toISOString();
+
+      return `
+        <url>
+          <loc>${BASE_URL}/produit/${produit._id}</loc>
+          <lastmod>${lastmod}</lastmod>
+        </url>
+      `;
+    });
+
+    const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
+      <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+        <url>
+          <loc>${BASE_URL}/</loc>
+        </url>
+        ${urls.join("")}
+      </urlset>
+    `;
+
+    res.set("Content-Type", "application/xml; charset=utf-8");
+    res.status(200).send(sitemap);
+
+  } catch (error) {
+    console.error("Erreur sitemap NUMA :", error);
+    res.status(500).send("Erreur lors de la génération du sitemap");
+  }
+});
+
 // ===============================
 // ROUTES API
 // ===============================

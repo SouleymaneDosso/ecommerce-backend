@@ -31,6 +31,24 @@ const model3DSchema = new mongoose.Schema(
   { _id: false },
 );
 
+const sizeGuideSchema = new mongoose.Schema(
+  {
+    size: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    // Mesures en centimètres
+    measurements: {
+      type: Map,
+      of: Number,
+      default: {},
+    },
+  },
+  { _id: false },
+);
+
 const schemaproduits = new mongoose.Schema(
   {
     title: {
@@ -86,6 +104,11 @@ const schemaproduits = new mongoose.Schema(
 
     tailles: {
       type: [String],
+      default: [],
+    },
+
+    sizeGuide: {
+      type: [sizeGuideSchema],
       default: [],
     },
 

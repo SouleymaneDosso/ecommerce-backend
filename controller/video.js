@@ -32,7 +32,7 @@ exports.uploadervideo = async (req, res) => {
               result,
               file,
             });
-          }
+          },
         );
 
         streamifier.createReadStream(file.buffer).pipe(stream);
@@ -69,7 +69,6 @@ exports.uploadervideo = async (req, res) => {
   }
 };
 
-
 /* =====================================================
    UPLOAD VIDÉO POUR UN PRODUIT
 ===================================================== */
@@ -102,13 +101,17 @@ exports.uploadVideoProduit = async (req, res) => {
     }
 
     /*
-      Si le produit possède déjà une vidéo,
-      on supprime l'ancienne de Cloudinary + MongoDB.
-    */
+  Si le produit possède déjà une vidéo,
+  on conserve sa position Hero avant de la remplacer.
+*/
+    let heroOrder = null;
+
     if (produit.videoId) {
       const ancienneVideo = await Video.findById(produit.videoId);
 
       if (ancienneVideo) {
+        heroOrder = produit.hero ? ancienneVideo.heroOrder : null;
+
         try {
           await cloudinary.uploader.destroy(ancienneVideo.public_id, {
             resource_type: "video",
@@ -116,7 +119,7 @@ exports.uploadVideoProduit = async (req, res) => {
         } catch (cloudinaryError) {
           console.error(
             "Erreur suppression ancienne vidéo Cloudinary:",
-            cloudinaryError.message
+            cloudinaryError.message,
           );
         }
 
@@ -125,7 +128,6 @@ exports.uploadVideoProduit = async (req, res) => {
 
       produit.videoId = null;
     }
-
     // Upload Cloudinary
     const result = await new Promise((resolve, reject) => {
       const stream = cloudinary.uploader.upload_stream(
@@ -139,11 +141,33 @@ exports.uploadVideoProduit = async (req, res) => {
           }
 
           resolve(result);
-        }
+        },
       );
 
       streamifier.createReadStream(file.buffer).pipe(stream);
     });
+
+    // Attribuer automatiquement une position Hero
+    if (produit.hero && heroOrder === null) {
+      const produitsHero = await Produits.find({
+        hero: true,
+        videoId: { $ne: null },
+      })
+        .select("videoId")
+        .lean();
+
+      const videoIds = produitsHero.map((p) => p.videoId);
+
+      const positionsOccupees = await Video.distinct("heroOrder", {
+        _id: { $in: videoIds },
+        heroOrder: { $in: [1, 2, 3, 4] },
+      });
+
+      heroOrder =
+        [1, 2, 3, 4].find(
+          (position) => !positionsOccupees.includes(position),
+        ) ?? null;
+    }
 
     // Création vidéo
     const video = await Video.create({
@@ -156,6 +180,7 @@ exports.uploadVideoProduit = async (req, res) => {
         format: "jpg",
       }),
       produitId: produit._id,
+      heroOrder,
     });
 
     // Association au produit
@@ -180,7 +205,6 @@ exports.uploadVideoProduit = async (req, res) => {
     });
   }
 };
-
 
 /* =====================================================
    GET TOUTES LES VIDÉOS
@@ -232,7 +256,6 @@ exports.getVideosProduitsPublic = async (req, res) => {
   }
 };
 
-
 /* =====================================================
    SUPPRESSION VIDÉO
 ===================================================== */
@@ -275,6 +298,36 @@ exports.deletevideo = async (req, res) => {
     return res.status(500).json({
       message: "Erreur lors de la suppression de la vidéo.",
       error: error.message,
+    });
+  }
+};
+
+exports.getHeroVideosPublic = async (req, res) => {
+  try {
+    const videos = await Video.find({
+      produitId: { $ne: null },
+      heroOrder: { $in: [1, 2, 3, 4] },
+    })
+      .populate({
+        path: "produitId",
+        select: "title hero",
+        match: { hero: true },
+      })
+      .sort({ heroOrder: 1 })
+      .limit(4)
+      .lean();
+
+    const videosValides = videos.filter((video) => video.produitId !== null);
+
+    return res.status(200).json({
+      message: "Vidéos Hero récupérées avec succès.",
+      videos: videosValides,
+    });
+  } catch (error) {
+    console.error("GET HERO VIDEOS ERROR:", error);
+
+    return res.status(500).json({
+      message: "Erreur lors de la récupération des vidéos Hero.",
     });
   }
 };

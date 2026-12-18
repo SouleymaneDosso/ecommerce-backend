@@ -34,8 +34,14 @@ const Schema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    heroOrder: {
+      type: Number,
+      default: null,
+      min: 1,
+      max: 4,
+    },
   },
-  { timestamps: true }
+  { timestamps: true },
 );
 
 module.exports = mongoose.model("Video", Schema);

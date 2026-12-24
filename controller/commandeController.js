@@ -331,27 +331,40 @@ const creerCommande = async (req, res) => {
       await nouvelleCommande.save({ session });
     });
 
-    // 7. Notifications après validation de la transaction
-    const user = await User.findById(req.auth.userId);
+    
+// 7. Notifications après validation de la transaction
+notifierClient(req, nouvelleCommande);
 
-    if (user?.email) {
-      await envoyerEmailSansBloquer(() =>
-        sendNewOrderEmail(user.email, nouvelleCommande),
+// Envoi des emails en arrière-plan : ne bloque jamais la commande.
+User.findById(req.auth.userId)
+  .then((user) => {
+    if (!user?.email) return;
+
+    // Email de nouvelle commande
+    envoyerEmailSansBloquer(() =>
+      sendNewOrderEmail(user.email, nouvelleCommande),
+    );
+
+    // Confirmation supplémentaire pour les commandes COD
+    if (modePaiement === "cod") {
+      const username =
+        `${client.prenom || ""} ${client.nom || ""}`.trim() ||
+        user.username ||
+        "Client";
+
+      envoyerEmailSansBloquer(() =>
+        sendConfirmationEmail(
+          user.email,
+          nouvelleCommande._id,
+          username,
+        ),
       );
-
-      if (modePaiement === "cod") {
-        const username =
-          `${client.prenom || ""} ${client.nom || ""}`.trim() ||
-          user.username ||
-          "Client";
-
-        await envoyerEmailSansBloquer(() =>
-          sendConfirmationEmail(user.email, nouvelleCommande._id, username),
-        );
-      }
     }
+  })
+  .catch((error) => {
+    console.error("Erreur récupération client pour email :", error);
+  });
 
-    notifierClient(req, nouvelleCommande);
 
     return res.status(201).json({
       message:

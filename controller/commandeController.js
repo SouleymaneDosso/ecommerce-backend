@@ -331,40 +331,34 @@ const creerCommande = async (req, res) => {
       await nouvelleCommande.save({ session });
     });
 
-    
-// 7. Notifications après validation de la transaction
-notifierClient(req, nouvelleCommande);
+    // 7. Notifications après validation de la transaction
+    notifierClient(req, nouvelleCommande);
 
-// Envoi des emails en arrière-plan : ne bloque jamais la commande.
-User.findById(req.auth.userId)
-  .then((user) => {
-    if (!user?.email) return;
+    // Envoi des emails en arrière-plan : ne bloque jamais la commande.
+    User.findById(req.auth.userId)
+      .then((user) => {
+        if (!user?.email) return;
 
-    // Email de nouvelle commande
-    envoyerEmailSansBloquer(() =>
-      sendNewOrderEmail(user.email, nouvelleCommande),
-    );
+        // Email de nouvelle commande
+        envoyerEmailSansBloquer(() =>
+          sendNewOrderEmail(user.email, nouvelleCommande),
+        );
 
-    // Confirmation supplémentaire pour les commandes COD
-    if (modePaiement === "cod") {
-      const username =
-        `${client.prenom || ""} ${client.nom || ""}`.trim() ||
-        user.username ||
-        "Client";
+        // Confirmation supplémentaire pour les commandes COD
+        if (modePaiement === "cod") {
+          const username =
+            `${client.prenom || ""} ${client.nom || ""}`.trim() ||
+            user.username ||
+            "Client";
 
-      envoyerEmailSansBloquer(() =>
-        sendConfirmationEmail(
-          user.email,
-          nouvelleCommande._id,
-          username,
-        ),
-      );
-    }
-  })
-  .catch((error) => {
-    console.error("Erreur récupération client pour email :", error);
-  });
-
+          envoyerEmailSansBloquer(() =>
+            sendConfirmationEmail(user.email, nouvelleCommande._id, username),
+          );
+        }
+      })
+      .catch((error) => {
+        console.error("Erreur récupération client pour email :", error);
+      });
 
     return res.status(201).json({
       message:
@@ -539,19 +533,23 @@ const paiementSemi = async (req, res) => {
 
     await commande.save();
 
-    const clientUser = await User.findById(commande.client.userId);
+    User.findById(commande.client.userId)
+      .then((clientUser) => {
+        if (!clientUser?.email) return;
 
-    if (clientUser?.email) {
-      await envoyerEmailSansBloquer(() =>
-        sendPaymentSubmittedEmail(
-          clientUser.email,
-          step,
-          montant,
-          commande._id,
-          clientUser.username || "Client",
-        ),
-      );
-    }
+        envoyerEmailSansBloquer(() =>
+          sendPaymentSubmittedEmail(
+            clientUser.email,
+            step,
+            montant,
+            commande._id,
+            clientUser.username || "Client",
+          ),
+        );
+      })
+      .catch((error) => {
+        console.error("Erreur email paiement soumis :", error);
+      });
 
     return res.status(200).json({
       message: "Paiement soumis, en attente de validation admin",
@@ -644,21 +642,25 @@ const confirmerPaiementAdmin = async (req, res) => {
       paiements: commande.paiements,
     });
 
-    const clientUser = await User.findById(commande.client.userId);
+    const paiementRecu = commande.paiementsRecus.id(paiementRecuId);
 
-    if (clientUser?.email) {
-      const paiementRecu = commande.paiementsRecus.id(paiementRecuId);
+    User.findById(commande.client.userId)
+      .then((clientUser) => {
+        if (!clientUser?.email) return;
 
-      await envoyerEmailSansBloquer(() =>
-        sendPaymentConfirmedEmail(
-          clientUser.email,
-          paiementRecu.step,
-          paiementRecu.montantEnvoye,
-          commande._id,
-          clientUser.username || "Client",
-        ),
-      );
-    }
+        envoyerEmailSansBloquer(() =>
+          sendPaymentConfirmedEmail(
+            clientUser.email,
+            paiementRecu.step,
+            paiementRecu.montantEnvoye,
+            commande._id,
+            clientUser.username || "Client",
+          ),
+        );
+      })
+      .catch((error) => {
+        console.error("Erreur email paiement confirmé :", error);
+      });
 
     return res.status(200).json({
       message: "Paiement confirmé. Le stock était déjà réservé.",
@@ -761,24 +763,28 @@ const rejeterPaiementAdmin = async (req, res) => {
       },
     });
 
-    const clientUser = await User.findById(commande.client.userId);
+    User.findById(commande.client.userId)
+      .then((clientUser) => {
+        if (!clientUser?.email) return;
 
-    if (clientUser?.email) {
-      const reason =
-        "Le paiement a été rejeté par l'administrateur. Veuillez vérifier les informations fournies ou contacter le support.";
+        const reason =
+          "Le paiement a été rejeté par l'administrateur. Veuillez vérifier les informations fournies ou contacter le support.";
 
-      await envoyerEmailSansBloquer(() =>
-        sendPaymentRejectedEmail(
-          clientUser.email,
-          paiementRecu.step,
-          paiementRecu.montantEnvoye,
-          commande._id,
-          paiementRecu.adminComment,
-          clientUser.username || "Client",
-          reason,
-        ),
-      );
-    }
+        envoyerEmailSansBloquer(() =>
+          sendPaymentRejectedEmail(
+            clientUser.email,
+            paiementRecu.step,
+            paiementRecu.montantEnvoye,
+            commande._id,
+            paiementRecu.adminComment,
+            clientUser.username || "Client",
+            reason,
+          ),
+        );
+      })
+      .catch((error) => {
+        console.error("Erreur email paiement rejeté :", error);
+      });
 
     return res.status(200).json({
       message: "Paiement rejeté. Le stock reste réservé.",
@@ -942,17 +948,21 @@ const marquerCommeLivre = async (req, res) => {
 
     notifierClient(req, commande);
 
-    const clientUser = await User.findById(commande.client.userId);
+    User.findById(commande.client.userId)
+      .then((clientUser) => {
+        if (!clientUser?.email) return;
 
-    if (clientUser?.email) {
-      await envoyerEmailSansBloquer(() =>
-        sendOrderDeliveredEmail(
-          clientUser.email,
-          commande._id,
-          clientUser.username || "Client",
-        ),
-      );
-    }
+        envoyerEmailSansBloquer(() =>
+          sendOrderDeliveredEmail(
+            clientUser.email,
+            commande._id,
+            clientUser.username || "Client",
+          ),
+        );
+      })
+      .catch((error) => {
+        console.error("Erreur email commande livrée :", error);
+      });
 
     return res.status(200).json({
       message: "Commande livrée et paiement validé si nécessaire.",

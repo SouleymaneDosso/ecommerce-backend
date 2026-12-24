@@ -31,10 +31,15 @@ const returnRoutes = require("./router/returnRoutes");
 const mongoUri = `mongodb+srv://${process.env.MONGO_USER}:${process.env.MONGO_PASS}@dosso.zaz8nb5.mongodb.net/${process.env.MONGO_DB}?retryWrites=true&w=majority`;
 
 mongoose
-  .connect(mongoUri)
+  .connect(mongoUri, {
+    maxPoolSize: 10,
+    minPoolSize: 2,
+    serverSelectionTimeoutMS: 10000,
+    socketTimeoutMS: 45000,
+    connectTimeoutMS: 10000,
+  })
   .then(() => console.log("✅ Connexion MongoDB réussie"))
-  .catch((err) => console.error("❌ Connexion MongoDB échouée", err));
-
+  .catch((err) => console.error("❌ Connexion MongoDB échouée :", err));
 // ===============================
 // MIDDLEWARES GLOBAUX
 // ===============================

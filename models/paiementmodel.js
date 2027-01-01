@@ -360,7 +360,6 @@ const CommandeSchema = new mongoose.Schema(
 CommandeSchema.index({ "client.userId": 1 });
 CommandeSchema.index({ statusCommande: 1 });
 CommandeSchema.index({ "paiementsRecus._id": 1 });
-CommandeSchema.index({ numeroCommande: 1 }, { unique: true, sparse: true });
 CommandeSchema.index({ "demandeAnnulation.statut": 1 });
 CommandeSchema.index({ "demandeAnnulation.livreurId": 1 });
 

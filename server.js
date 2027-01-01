@@ -174,6 +174,11 @@ if (socket.data.role === "admin") {
   console.log(`👑 Administrateur connecté au salon admin : ${socket.id}`);
 }
 
+if (socket.data.role === "livreur") {
+  socket.join("livreurs");
+  console.log(`🛵 Livreur connecté au salon livreurs : ${socket.id}`);
+}
+
   // ====================================================
   // SALON COMMANDE
   // ====================================================

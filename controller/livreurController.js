@@ -2,6 +2,7 @@ const Livreur = require("../models/livreur");
 const Commandeapi = require("../models/paiementmodel");
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
+const { lireCoordonnees } = require("../utils/gps");
 
 // =====================================================
 // INSCRIPTION LIVREUR
@@ -14,6 +15,12 @@ exports.signup = async (req, res) => {
     if (!username || !email || !password || !telephone) {
       return res.status(400).json({
         message: "Tous les champs sont requis",
+      });
+    }
+
+    if (typeof password !== "string" || password.length < 6) {
+      return res.status(400).json({
+        message: "Le mot de passe doit contenir au moins 6 caractères",
       });
     }
 
@@ -252,25 +259,13 @@ exports.mettreAJourLocalisation = async (req, res) => {
   try {
     const { latitude, longitude } = req.body;
 
-    const lat = Number(latitude);
-    const lng = Number(longitude);
+    const position = lireCoordonnees(latitude, longitude);
 
-    if (
-      latitude === undefined ||
-      longitude === undefined ||
-      !Number.isFinite(lat) ||
-      !Number.isFinite(lng)
-    ) {
-      return res.status(400).json({
-        message: "Latitude et longitude valides requises",
-      });
+    if (!position) {
+      return res.status(400).json({ message: "Coordonnées GPS invalides" });
     }
 
-    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-      return res.status(400).json({
-        message: "Coordonnées GPS invalides",
-      });
-    }
+    const { latitude: lat, longitude: lng } = position;
 
     const livreur = await Livreur.findById(req.livreur._id);
 
@@ -297,20 +292,17 @@ exports.mettreAJourLocalisation = async (req, res) => {
     const io = req.app.get("io");
 
     if (io && livreur.commandeActuelle) {
-      io.to(`commande:${livreur.commandeActuelle}`).emit(
-        "livreur_position",
-        {
-          commandeId: livreur.commandeActuelle.toString(),
+      io.to(`commande:${livreur.commandeActuelle}`).emit("livreur_position", {
+        commandeId: livreur.commandeActuelle.toString(),
 
-          livreurId: livreur._id.toString(),
+        livreurId: livreur._id.toString(),
 
-          latitude: lat,
+        latitude: lat,
 
-          longitude: lng,
+        longitude: lng,
 
-          derniereMiseAJour: maintenant,
-        },
-      );
+        derniereMiseAJour: maintenant,
+      });
     }
 
     return res.status(200).json({
@@ -373,7 +365,9 @@ exports.accepterCommande = async (req, res) => {
         message: "Votre compte est bloqué par l'administrateur",
       });
     }
-
+    if (!livreur.actif) {
+      return res.status(403).json({ message: "Votre compte est désactivé" });
+    }
     // =====================================================
     // LIMITE JOURNALIÈRE
     // =====================================================
@@ -388,19 +382,15 @@ exports.accepterCommande = async (req, res) => {
       const finJour = new Date();
       finJour.setHours(23, 59, 59, 999);
 
-      const nombreCoursesAujourdHui =
-        await Commandeapi.countDocuments({
-          "livraison.livreurId": livreur._id,
-          createdAt: {
-            $gte: debutJour,
-            $lte: finJour,
-          },
-        });
+      const nombreCoursesAujourdHui = await Commandeapi.countDocuments({
+        "livraison.livreurId": livreur._id,
+        "livraison.accepteAt": {
+          $gte: debutJour,
+          $lte: finJour,
+        },
+      });
 
-      if (
-        nombreCoursesAujourdHui >=
-        livreur.limiteCoursesParJour
-      ) {
+      if (nombreCoursesAujourdHui >= livreur.limiteCoursesParJour) {
         return res.status(403).json({
           message: `Vous avez atteint votre limite de ${livreur.limiteCoursesParJour} course(s) pour aujourd'hui.`,
           limite: livreur.limiteCoursesParJour,
@@ -445,8 +435,6 @@ exports.accepterCommande = async (req, res) => {
       },
     );
 
-    
-
     if (!commande) {
       return res.status(409).json({
         message:
@@ -476,13 +464,12 @@ exports.accepterCommande = async (req, res) => {
         },
       };
 
-      io.to(
-        `user:${commande.client.userId.toString()}`,
-      ).emit("commande_update", notification);
+      io.to(`user:${commande.client.userId.toString()}`).emit(
+        "commande_update",
+        notification,
+      );
 
-      io.to(
-        `commande:${commande._id}`,
-      ).emit("commande_update", notification);
+      io.to(`commande:${commande._id}`).emit("commande_update", notification);
     }
 
     return res.status(200).json({
@@ -521,8 +508,7 @@ exports.rechercherLivreur = async (req, res) => {
 
     if (
       !commande.client?.userId ||
-      commande.client.userId.toString() !==
-        req.auth.userId.toString()
+      commande.client.userId.toString() !== req.auth.userId.toString()
     ) {
       return res.status(403).json({
         message: "Cette commande ne vous appartient pas",
@@ -533,17 +519,13 @@ exports.rechercherLivreur = async (req, res) => {
     // ADMIN DOIT AVOIR CONFIRMÉ
     // =================================================
 
-    const commandeAutorisee =
-  commande.statusCommande === "CONFIRMED" ||
-  commande.statusCommande === "PAID";
-
-if (!commandeAutorisee) {
-  return res.status(403).json({
-    message:
-      "La livraison ne peut pas être demandée avant la confirmation du paiement par l'administrateur. Veuillez patienter.",
-    statusCommande: commande.statusCommande,
-  });
-}
+    if (commande.statusCommande !== "CONFIRMED") {
+      return res.status(403).json({
+        message:
+          "La livraison ne peut pas être demandée avant la confirmation du paiement.",
+        statusCommande: commande.statusCommande,
+      });
+    }
 
     // =================================================
     // RECHERCHE UNE SEULE FOIS
@@ -567,8 +549,7 @@ if (!commandeAutorisee) {
     ) {
       commande.totalProduits = commande.panier.reduce(
         (total, item) =>
-          total +
-          Number(item.prix || 0) * Number(item.quantite || 0),
+          total + Number(item.prix || 0) * Number(item.quantite || 0),
         0,
       );
     }
@@ -588,7 +569,7 @@ if (!commandeAutorisee) {
     const io = req.app.get("io");
 
     if (io) {
-      io.emit("nouvelle_commande_livraison", {
+      io.to("livreurs").emit("nouvelle_commande_livraison", {
         commandeId: commande._id.toString(),
 
         ville: commande.client.ville,
@@ -640,6 +621,7 @@ exports.commandesDisponibles = async (req, res) => {
         },
       ],
     })
+      .select("-paiements -paiementsRecus")
       .sort({ createdAt: -1 })
       .lean();
 
@@ -678,8 +660,7 @@ exports.commencerRecuperation = async (req, res) => {
 
     if (
       !commande.livraison?.livreurId ||
-      commande.livraison.livreurId.toString() !==
-        req.livreur._id.toString()
+      commande.livraison.livreurId.toString() !== req.livreur._id.toString()
     ) {
       return res.status(403).json({
         message: "Cette commande ne vous est pas attribuée",
@@ -692,8 +673,7 @@ exports.commencerRecuperation = async (req, res) => {
 
     if (commande.livraison.statut !== "ACCEPTED") {
       return res.status(400).json({
-        message:
-          "La commande ne peut pas commencer la récupération",
+        message: "La commande ne peut pas commencer la récupération",
 
         statut: commande.livraison.statut,
       });
@@ -760,8 +740,7 @@ exports.recupererCommande = async (req, res) => {
 
     if (
       !commande.livraison?.livreurId ||
-      commande.livraison.livreurId.toString() !==
-        req.livreur._id.toString()
+      commande.livraison.livreurId.toString() !== req.livreur._id.toString()
     ) {
       return res.status(403).json({
         message: "Cette commande ne vous est pas attribuée",
@@ -770,8 +749,7 @@ exports.recupererCommande = async (req, res) => {
 
     if (commande.livraison.statut !== "PICKING_UP") {
       return res.status(400).json({
-        message:
-          "La commande n'est pas en cours de récupération",
+        message: "La commande n'est pas en cours de récupération",
         statut: commande.livraison.statut,
       });
     }
@@ -819,13 +797,12 @@ exports.recupererCommande = async (req, res) => {
         livreurId: req.livreur._id.toString(),
       };
 
-      io.to(
-        `user:${commande.client.userId.toString()}`,
-      ).emit("commande_update", notification);
+      io.to(`user:${commande.client.userId.toString()}`).emit(
+        "commande_update",
+        notification,
+      );
 
-      io.to(
-        `commande:${commande._id}`,
-      ).emit("commande_update", notification);
+      io.to(`commande:${commande._id}`).emit("commande_update", notification);
     }
 
     return res.status(200).json({
@@ -846,8 +823,6 @@ exports.recupererCommande = async (req, res) => {
 // IN_DELIVERY → DELIVERED
 // =====================================================
 
-
-
 exports.livrerCommande = async (req, res) => {
   try {
     const { id } = req.params;
@@ -863,8 +838,7 @@ exports.livrerCommande = async (req, res) => {
     // Vérifier que la commande appartient au livreur
     if (
       !commande.livraison?.livreurId ||
-      commande.livraison.livreurId.toString() !==
-        req.livreur._id.toString()
+      commande.livraison.livreurId.toString() !== req.livreur._id.toString()
     ) {
       return res.status(403).json({
         message: "Cette commande ne vous est pas attribuée",
@@ -887,20 +861,14 @@ exports.livrerCommande = async (req, res) => {
       // Paiement effectué à la livraison
       commande.isPaid = true;
       commande.paidAt = new Date();
-
     } else {
       // Pour full et installments, l'admin
       // doit avoir validé tous les paiements.
       const tousLesPaiementsSontRegles =
         commande.paiements.length > 0 &&
-        commande.paiements.every(
-          (paiement) => paiement.status === "PAID"
-        );
+        commande.paiements.every((paiement) => paiement.status === "PAID");
 
-      if (
-        !tousLesPaiementsSontRegles ||
-        !commande.isPaid
-      ) {
+      if (!tousLesPaiementsSontRegles || !commande.isPaid) {
         return res.status(400).json({
           message:
             "Tous les paiements doivent être validés par l'administrateur avant la livraison.",
@@ -930,13 +898,12 @@ exports.livrerCommande = async (req, res) => {
 
     if (
       livreur.commandeActuelle &&
-      livreur.commandeActuelle.toString() ===
-        commande._id.toString()
+      livreur.commandeActuelle.toString() === commande._id.toString()
     ) {
       livreur.commandeActuelle = null;
     }
 
-    livreur.statut = "AVAILABLE";
+    livreur.statut = livreur.bloque || !livreur.actif ? "OFFLINE" : "AVAILABLE";
 
     // Sauvegarder
     await commande.save();
@@ -958,20 +925,18 @@ exports.livrerCommande = async (req, res) => {
         livreurId: livreur._id.toString(),
       };
 
-      io.to(
-        `user:${commande.client.userId.toString()}`
-      ).emit("commande_update", notification);
+      io.to(`user:${commande.client.userId.toString()}`).emit(
+        "commande_update",
+        notification,
+      );
 
-      io.to(
-        `commande:${commande._id}`
-      ).emit("commande_update", notification);
+      io.to(`commande:${commande._id}`).emit("commande_update", notification);
     }
 
     return res.status(200).json({
       message: "Commande livrée avec succès",
       commande,
     });
-
   } catch (error) {
     console.error("LIVRER COMMANDE ERROR:", error);
 
@@ -980,7 +945,6 @@ exports.livrerCommande = async (req, res) => {
     });
   }
 };
-
 
 // =====================================================
 // ADMIN — LISTE DES LIVREURS
@@ -992,8 +956,7 @@ exports.adminGetLivreurs = async (req, res) => {
       .populate({
         path: "commandeActuelle",
 
-        select:
-          "_id statusCommande livraison client total totalProduits",
+        select: "_id statusCommande livraison client total totalProduits",
       })
       .sort({ createdAt: -1 })
       .lean();
@@ -1012,15 +975,14 @@ exports.adminGetLivreurs = async (req, res) => {
 
     const livreursAvecStats = await Promise.all(
       livreurs.map(async (livreur) => {
-        const coursesAujourdHui =
-          await Commandeapi.countDocuments({
-            "livraison.livreurId": livreur._id,
+        const coursesAujourdHui = await Commandeapi.countDocuments({
+          "livraison.livreurId": livreur._id,
 
-            createdAt: {
-              $gte: debutJour,
-              $lte: finJour,
-            },
-          });
+          "livraison.accepteAt": {
+            $gte: debutJour,
+            $lte: finJour,
+          },
+        });
 
         return {
           ...livreur,
@@ -1063,8 +1025,7 @@ exports.adminBloquerLivreur = async (req, res) => {
 
     livreur.bloque = true;
 
-    livreur.raisonRestriction =
-      raison || "Compte bloqué par l'administrateur";
+    livreur.raisonRestriction = raison || "Compte bloqué par l'administrateur";
 
     await livreur.save();
 
@@ -1074,8 +1035,7 @@ exports.adminBloquerLivreur = async (req, res) => {
       io.emit("livreur_admin_update", {
         livreurId: livreur._id.toString(),
         bloque: true,
-        limiteCoursesParJour:
-          livreur.limiteCoursesParJour,
+        limiteCoursesParJour: livreur.limiteCoursesParJour,
         statut: livreur.statut,
       });
     }
@@ -1116,8 +1076,7 @@ exports.adminDebloquerLivreur = async (req, res) => {
       io.emit("livreur_admin_update", {
         livreurId: livreur._id.toString(),
         bloque: false,
-        limiteCoursesParJour:
-          livreur.limiteCoursesParJour,
+        limiteCoursesParJour: livreur.limiteCoursesParJour,
         statut: livreur.statut,
       });
     }
@@ -1145,11 +1104,7 @@ exports.adminLimiterLivreur = async (req, res) => {
 
     const { limite } = req.body;
 
-    if (
-      limite === undefined ||
-      limite === null ||
-      limite === ""
-    ) {
+    if (limite === undefined || limite === null || limite === "") {
       return res.status(400).json({
         message: "La limite de courses est obligatoire",
       });
@@ -1157,13 +1112,9 @@ exports.adminLimiterLivreur = async (req, res) => {
 
     const nouvelleLimite = Number(limite);
 
-    if (
-      !Number.isInteger(nouvelleLimite) ||
-      nouvelleLimite < 0
-    ) {
+    if (!Number.isInteger(nouvelleLimite) || nouvelleLimite < 0) {
       return res.status(400).json({
-        message:
-          "La limite doit être un nombre entier supérieur ou égal à 0",
+        message: "La limite doit être un nombre entier supérieur ou égal à 0",
       });
     }
 
@@ -1189,8 +1140,7 @@ exports.adminLimiterLivreur = async (req, res) => {
 
         actif: livreur.actif,
 
-        limiteCoursesParJour:
-          livreur.limiteCoursesParJour,
+        limiteCoursesParJour: livreur.limiteCoursesParJour,
 
         statut: livreur.statut,
       });
@@ -1330,12 +1280,7 @@ exports.adminStatistiquesCommandes = async (req, res) => {
                 {
                   $in: [
                     "$livraison.statut",
-                    [
-                      "ACCEPTED",
-                      "PICKING_UP",
-                      "IN_DELIVERY",
-                      "DELIVERED",
-                    ],
+                    ["ACCEPTED", "PICKING_UP", "IN_DELIVERY", "DELIVERED"],
                   ],
                 },
                 1,
@@ -1348,10 +1293,7 @@ exports.adminStatistiquesCommandes = async (req, res) => {
             $sum: {
               $cond: [
                 {
-                  $eq: [
-                    "$livraison.statut",
-                    "PICKING_UP",
-                  ],
+                  $eq: ["$livraison.statut", "PICKING_UP"],
                 },
                 1,
                 0,
@@ -1363,10 +1305,7 @@ exports.adminStatistiquesCommandes = async (req, res) => {
             $sum: {
               $cond: [
                 {
-                  $eq: [
-                    "$livraison.statut",
-                    "IN_DELIVERY",
-                  ],
+                  $eq: ["$livraison.statut", "IN_DELIVERY"],
                 },
                 1,
                 0,
@@ -1378,10 +1317,7 @@ exports.adminStatistiquesCommandes = async (req, res) => {
             $sum: {
               $cond: [
                 {
-                  $eq: [
-                    "$livraison.statut",
-                    "DELIVERED",
-                  ],
+                  $eq: ["$livraison.statut", "DELIVERED"],
                 },
                 1,
                 0,
@@ -1393,10 +1329,7 @@ exports.adminStatistiquesCommandes = async (req, res) => {
             $sum: {
               $cond: [
                 {
-                  $eq: [
-                    "$livraison.statut",
-                    "CANCELLED",
-                  ],
+                  $eq: ["$livraison.statut", "CANCELLED"],
                 },
                 1,
                 0,
@@ -1417,76 +1350,53 @@ exports.adminStatistiquesCommandes = async (req, res) => {
     // RÉCUPÉRER LES INFORMATIONS DES LIVREURS
     // =====================================================
 
-    const livreurIds = statistiquesLivreurs.map(
-      (item) => item._id,
-    );
+    const livreurIds = statistiquesLivreurs.map((item) => item._id);
 
     const livreurs = await Livreur.find({
       _id: {
         $in: livreurIds,
       },
     })
-      .select(
-        "_id username email telephone statut actif bloque",
-      )
+      .select("_id username email telephone statut actif bloque")
       .lean();
 
     const livreursMap = new Map();
 
     livreurs.forEach((livreur) => {
-      livreursMap.set(
-        livreur._id.toString(),
-        livreur,
-      );
+      livreursMap.set(livreur._id.toString(), livreur);
     });
 
-    const parLivreur = statistiquesLivreurs.map(
-      (item) => {
-        const livreur = livreursMap.get(
-          item._id.toString(),
-        );
+    const parLivreur = statistiquesLivreurs.map((item) => {
+      const livreur = livreursMap.get(item._id.toString());
 
-        return {
-          livreurId: item._id,
+      return {
+        livreurId: item._id,
 
-          username:
-            livreur?.username || "Livreur inconnu",
+        username: livreur?.username || "Livreur inconnu",
 
-          email:
-            livreur?.email || "",
+        email: livreur?.email || "",
 
-          telephone:
-            livreur?.telephone || "",
+        telephone: livreur?.telephone || "",
 
-          statut:
-            livreur?.statut || "OFFLINE",
+        statut: livreur?.statut || "OFFLINE",
 
-          actif:
-            livreur?.actif ?? false,
+        actif: livreur?.actif ?? false,
 
-          bloque:
-            livreur?.bloque ?? false,
+        bloque: livreur?.bloque ?? false,
 
-          totalAttribuees:
-            item.totalAttribuees,
+        totalAttribuees: item.totalAttribuees,
 
-          acceptees:
-            item.acceptees,
+        acceptees: item.acceptees,
 
-          recuperation:
-            item.recuperation,
+        recuperation: item.recuperation,
 
-          enLivraison:
-            item.enLivraison,
+        enLivraison: item.enLivraison,
 
-          livrees:
-            item.livrees,
+        livrees: item.livrees,
 
-          annulees:
-            item.annulees,
-        };
-      },
-    );
+        annulees: item.annulees,
+      };
+    });
 
     // =====================================================
     // RÉPONSE
@@ -1516,10 +1426,7 @@ exports.adminStatistiquesCommandes = async (req, res) => {
       parLivreur,
     });
   } catch (error) {
-    console.error(
-      "ADMIN STATISTIQUES COMMANDES ERROR:",
-      error,
-    );
+    console.error("ADMIN STATISTIQUES COMMANDES ERROR:", error);
 
     return res.status(500).json({
       message:
@@ -1527,8 +1434,6 @@ exports.adminStatistiquesCommandes = async (req, res) => {
     });
   }
 };
-
-
 
 // =====================================================
 // ABANDONNER UNE COMMANDE
@@ -1539,6 +1444,11 @@ exports.abandonnerCommande = async (req, res) => {
   try {
     const { id } = req.params;
     const { motif } = req.body;
+    if (motif && (typeof motif !== "string" || motif.trim().length > 300)) {
+      return res.status(400).json({
+        message: "Le motif ne doit pas dépasser 300 caractères.",
+      });
+    }
 
     // Rechercher la commande
     const commande = await Commandeapi.findById(id);
@@ -1552,8 +1462,7 @@ exports.abandonnerCommande = async (req, res) => {
     // Vérifier que la commande appartient au livreur
     if (
       !commande.livraison?.livreurId ||
-      commande.livraison.livreurId.toString() !==
-        req.livreur._id.toString()
+      commande.livraison.livreurId.toString() !== req.livreur._id.toString()
     ) {
       return res.status(403).json({
         message: "Cette commande ne vous est pas attribuée",
@@ -1565,8 +1474,7 @@ exports.abandonnerCommande = async (req, res) => {
 
     if (!statutsAutorises.includes(commande.livraison.statut)) {
       return res.status(400).json({
-        message:
-          "Vous ne pouvez plus abandonner cette commande à cette étape.",
+        message: "Vous ne pouvez plus abandonner cette commande à cette étape.",
         statut: commande.livraison.statut,
       });
     }
@@ -1605,8 +1513,7 @@ exports.abandonnerCommande = async (req, res) => {
     // était sa commande actuellement en route
     if (
       livreur.commandeActuelle &&
-      livreur.commandeActuelle.toString() ===
-        commande._id.toString()
+      livreur.commandeActuelle.toString() === commande._id.toString()
     ) {
       livreur.commandeActuelle = null;
 
@@ -1636,18 +1543,17 @@ exports.abandonnerCommande = async (req, res) => {
 
       // Informer le client
       if (commande.client?.userId) {
-        io.to(
-          `user:${commande.client.userId.toString()}`
-        ).emit("commande_update", notification);
+        io.to(`user:${commande.client.userId.toString()}`).emit(
+          "commande_update",
+          notification,
+        );
       }
 
       // Informer les personnes suivant cette commande
-      io.to(
-        `commande:${commande._id}`
-      ).emit("commande_update", notification);
+      io.to(`commande:${commande._id}`).emit("commande_update", notification);
 
       // Informer les livreurs qu'une commande est disponible
-      io.emit("nouvelle_commande_livraison", {
+      io.to("livreurs").emit("nouvelle_commande_livraison", {
         commandeId: commande._id.toString(),
         ville: commande.client.ville,
         adresse: commande.client.adresse,
@@ -1661,7 +1567,6 @@ exports.abandonnerCommande = async (req, res) => {
         "Course abandonnée avec succès. Elle est maintenant disponible pour les autres livreurs.",
       commande,
     });
-
   } catch (error) {
     console.error("ABANDONNER COMMANDE ERROR:", error);
 
@@ -1670,8 +1575,6 @@ exports.abandonnerCommande = async (req, res) => {
     });
   }
 };
-
-
 
 // =====================================================
 // SIGNALER UNE LIVRAISON IMPOSSIBLE
@@ -1706,8 +1609,7 @@ exports.signalerAnnulation = async (req, res) => {
     // Vérifier que le livreur est bien affecté
     if (
       !commande.livraison?.livreurId ||
-      commande.livraison.livreurId.toString() !==
-        req.livreur._id.toString()
+      commande.livraison.livreurId.toString() !== req.livreur._id.toString()
     ) {
       return res.status(403).json({
         message: "Cette commande ne vous est pas attribuée.",
@@ -1715,11 +1617,7 @@ exports.signalerAnnulation = async (req, res) => {
     }
 
     // Vérifier l'étape de livraison
-    const statutsAutorises = [
-      "ACCEPTED",
-      "PICKING_UP",
-      "IN_DELIVERY",
-    ];
+    const statutsAutorises = ["ACCEPTED", "PICKING_UP", "IN_DELIVERY"];
 
     const ancienneEtape = commande.livraison.statut;
 
@@ -1783,11 +1681,7 @@ exports.signalerAnnulation = async (req, res) => {
 
     // Ne pas rendre disponible un livreur bloqué ou désactivé.
     // Ne pas modifier son statut s'il a une autre commande en route.
-    if (
-      !livreur.commandeActuelle &&
-      !livreur.bloque &&
-      livreur.actif
-    ) {
+    if (!livreur.commandeActuelle && !livreur.bloque && livreur.actif) {
       livreur.statut = "AVAILABLE";
     } else if (!livreur.actif || livreur.bloque) {
       livreur.statut = "OFFLINE";
@@ -1820,40 +1714,32 @@ exports.signalerAnnulation = async (req, res) => {
       };
 
       // Informer les administrateurs
-      io.to("admin").emit(
-        "demande_annulation_livraison",
-        notification
-      );
+      io.to("admin").emit("demande_annulation_livraison", notification);
 
       // Informer le client
       if (commande.client?.userId) {
-        io.to(`user:${commande.client.userId}`).emit(
-          "commande_update",
-          {
-            id: commande._id.toString(),
-            statutDemandeAnnulation: "PENDING",
-            message: "Un problème de livraison a été signalé. Votre commande est en attente de décision.",
-          }
-        );
+        io.to(`user:${commande.client.userId}`).emit("commande_update", {
+          id: commande._id.toString(),
+          statutDemandeAnnulation: "PENDING",
+          message:
+            "Un problème de livraison a été signalé. Votre commande est en attente de décision.",
+        });
       }
 
       // Informer les personnes qui suivent la commande
-      io.to(`commande:${commande._id}`).emit(
-        "commande_update",
-        {
-          id: commande._id.toString(),
-          statutDemandeAnnulation: "PENDING",
-          message: "Un problème de livraison a été signalé.",
-        }
-      );
+      io.to(`commande:${commande._id}`).emit("commande_update", {
+        id: commande._id.toString(),
+        statutDemandeAnnulation: "PENDING",
+        message: "Un problème de livraison a été signalé.",
+      });
     }
 
     return res.status(200).json({
-      message: "Signalement envoyé. L'administrateur doit maintenant examiner la situation.",
+      message:
+        "Signalement envoyé. L'administrateur doit maintenant examiner la situation.",
       demandeAnnulation: commande.demandeAnnulation,
       commande,
     });
-
   } catch (error) {
     console.error("SIGNALER ANNULATION ERROR:", error);
 
@@ -1862,4 +1748,3 @@ exports.signalerAnnulation = async (req, res) => {
     });
   }
 };
-

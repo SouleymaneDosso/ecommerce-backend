@@ -1,7 +1,7 @@
 const Commandeapi = require("../models/paiementmodel");
 const Product = require("../models/produits");
 const User = require("../models/User");
-
+const { lireCoordonnees } = require("../utils/gps");
 const {
   sendNewOrderEmail,
   sendPaymentSubmittedEmail,
@@ -223,35 +223,14 @@ const creerCommande = async (req, res) => {
   try {
     const { client, panier, modePaiement, servicePaiement } = req.body;
 
-    // Récupération et validation de la position GPS du client
-    const gps = client?.localisation || {};
+    const position = lireCoordonnees(
+      client?.localisation?.latitude,
+      client?.localisation?.longitude,
+    );
 
-    const latitude = Number(gps.latitude);
-    const longitude = Number(gps.longitude);
-
-    const gpsValide =
-      gps.latitude !== undefined &&
-      gps.latitude !== null &&
-      gps.longitude !== undefined &&
-      gps.longitude !== null &&
-      Number.isFinite(latitude) &&
-      Number.isFinite(longitude) &&
-      latitude >= -90 &&
-      latitude <= 90 &&
-      longitude >= -180 &&
-      longitude <= 180;
-
-    const localisationClient = gpsValide
-      ? {
-          latitude,
-          longitude,
-          derniereMiseAJour: new Date(),
-        }
-      : {
-          latitude: null,
-          longitude: null,
-          derniereMiseAJour: null,
-        };
+    const localisationClient = position
+      ? { ...position, derniereMiseAJour: new Date() }
+      : { latitude: null, longitude: null, derniereMiseAJour: null };
 
     if (!client || !Array.isArray(panier) || panier.length === 0) {
       throw creerErreur("Client et panier requis");
@@ -306,15 +285,7 @@ const creerCommande = async (req, res) => {
         client: {
           ...client,
           userId: req.auth.userId,
-          localisation: {
-            latitude: client?.localisation?.latitude ?? null,
-            longitude: client?.localisation?.longitude ?? null,
-            derniereMiseAJour:
-              client?.localisation?.latitude != null &&
-              client?.localisation?.longitude != null
-                ? new Date()
-                : null,
-          },
+          localisation: localisationClient,
         },
 
         panier: panierSnapshot,
@@ -876,6 +847,12 @@ const confirmerCommandeCOD = async (req, res) => {
       });
     }
 
+    if (!["PENDING", "CONFIRMED"].includes(commande.statusCommande)) {
+      return res.status(400).json({
+        message: "Cette commande est déjà expédiée ou livrée.",
+      });
+    }
+
     // La commande est automatiquement confirmée à sa création.
     if (commande.statusCommande !== "CONFIRMED") {
       commande.statusCommande = "CONFIRMED";
@@ -1245,7 +1222,13 @@ const refuserDemandeAnnulationAdmin = async (req, res) => {
       });
 
       // Informer les livreurs qu'une commande est à nouveau disponible.
-      io.emit("nouvelle_commande_livraison", commande);
+      io.to("livreurs").emit("nouvelle_commande_livraison", {
+        commandeId: commande._id.toString(),
+        ville: commande.client.ville,
+        adresse: commande.client.adresse,
+        totalProduits: commande.totalProduits,
+        panier: commande.panier,
+      });
     }
 
     return res.status(200).json({
@@ -1270,25 +1253,13 @@ const mettreAJourLocalisationClient = async (req, res) => {
     const { id } = req.params;
     const { latitude, longitude } = req.body;
 
-    const lat = Number(latitude);
-    const lng = Number(longitude);
+    const position = lireCoordonnees(latitude, longitude);
 
-    if (
-      latitude === undefined ||
-      longitude === undefined ||
-      !Number.isFinite(lat) ||
-      !Number.isFinite(lng)
-    ) {
-      return res.status(400).json({
-        message: "Latitude et longitude valides requises",
-      });
+    if (!position) {
+      return res.status(400).json({ message: "Coordonnées GPS invalides" });
     }
 
-    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-      return res.status(400).json({
-        message: "Coordonnées GPS invalides",
-      });
-    }
+    const { latitude: lat, longitude: lng } = position;
 
     const commande = await Commandeapi.findById(id);
 

@@ -846,94 +846,6 @@ exports.recupererCommande = async (req, res) => {
 // IN_DELIVERY → DELIVERED
 // =====================================================
 
-// exports.livrerCommande = async (req, res) => {
-//   try {
-//     const { id } = req.params;
-
-//     const commande = await Commandeapi.findById(id);
-
-//     if (!commande) {
-//       return res.status(404).json({
-//         message: "Commande introuvable",
-//       });
-//     }
-
-//     if (
-//       !commande.livraison?.livreurId ||
-//       commande.livraison.livreurId.toString() !==
-//         req.livreur._id.toString()
-//     ) {
-//       return res.status(403).json({
-//         message: "Cette commande ne vous est pas attribuée",
-//       });
-//     }
-
-//     if (commande.livraison.statut !== "IN_DELIVERY") {
-//       return res.status(400).json({
-//         message:
-//           "Cette commande n'est pas en cours de livraison",
-//         statut: commande.livraison.statut,
-//       });
-//     }
-
-//     commande.livraison.statut = "DELIVERED";
-//     commande.livraison.livreAt = new Date();
-
-//     const livreur = await Livreur.findById(req.livreur._id);
-
-//     if (!livreur) {
-//       return res.status(404).json({
-//         message: "Livreur introuvable",
-//       });
-//     }
-
-//     // =====================================================
-//     // LIBÉRER LA COMMANDE ACTUELLE
-//     // =====================================================
-
-//     if (
-//       livreur.commandeActuelle &&
-//       livreur.commandeActuelle.toString() ===
-//         commande._id.toString()
-//     ) {
-//       livreur.commandeActuelle = null;
-//     }
-
-//     livreur.statut = "AVAILABLE";
-
-//     await commande.save();
-//     await livreur.save();
-
-//     const io = req.app.get("io");
-
-//     if (io && commande.client?.userId) {
-//       const notification = {
-//         id: commande._id.toString(),
-//         statutLivraison: "DELIVERED",
-//         livreurId: livreur._id.toString(),
-//       };
-
-//       io.to(
-//         `user:${commande.client.userId.toString()}`,
-//       ).emit("commande_update", notification);
-
-//       io.to(
-//         `commande:${commande._id}`,
-//       ).emit("commande_update", notification);
-//     }
-
-//     return res.status(200).json({
-//       message: "Commande livrée avec succès",
-//       commande,
-//     });
-//   } catch (error) {
-//     console.error("LIVRER COMMANDE ERROR:", error);
-
-//     return res.status(500).json({
-//       message: "Erreur serveur",
-//     });
-//   }
-// };
 
 
 exports.livrerCommande = async (req, res) => {
@@ -1615,3 +1527,339 @@ exports.adminStatistiquesCommandes = async (req, res) => {
     });
   }
 };
+
+
+
+// =====================================================
+// ABANDONNER UNE COMMANDE
+// ACCEPTED / PICKING_UP → SEARCHING
+// =====================================================
+
+exports.abandonnerCommande = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { motif } = req.body;
+
+    // Rechercher la commande
+    const commande = await Commandeapi.findById(id);
+
+    if (!commande) {
+      return res.status(404).json({
+        message: "Commande introuvable",
+      });
+    }
+
+    // Vérifier que la commande appartient au livreur
+    if (
+      !commande.livraison?.livreurId ||
+      commande.livraison.livreurId.toString() !==
+        req.livreur._id.toString()
+    ) {
+      return res.status(403).json({
+        message: "Cette commande ne vous est pas attribuée",
+      });
+    }
+
+    // Vérifier les étapes autorisées
+    const statutsAutorises = ["ACCEPTED", "PICKING_UP"];
+
+    if (!statutsAutorises.includes(commande.livraison.statut)) {
+      return res.status(400).json({
+        message:
+          "Vous ne pouvez plus abandonner cette commande à cette étape.",
+        statut: commande.livraison.statut,
+      });
+    }
+
+    // Récupérer le livreur
+    const livreur = await Livreur.findById(req.livreur._id);
+
+    if (!livreur) {
+      return res.status(404).json({
+        message: "Livreur introuvable",
+      });
+    }
+
+    const ancienStatut = commande.livraison.statut;
+    const maintenant = new Date();
+
+    // Enregistrer l'abandon dans l'historique
+    commande.livraison.abandons.push({
+      livreurId: livreur._id,
+      motif: motif || "Aucun motif indiqué",
+      etape: ancienStatut,
+      date: maintenant,
+    });
+
+    // Retirer le livreur de la commande
+    commande.livraison.livreurId = null;
+
+    // Réinitialiser l'attribution
+    commande.livraison.assigneeAt = null;
+    commande.livraison.accepteAt = null;
+
+    // Remettre automatiquement la commande disponible
+    commande.livraison.statut = "SEARCHING";
+
+    // Libérer le livreur uniquement si cette commande
+    // était sa commande actuellement en route
+    if (
+      livreur.commandeActuelle &&
+      livreur.commandeActuelle.toString() ===
+        commande._id.toString()
+    ) {
+      livreur.commandeActuelle = null;
+
+      if (!livreur.bloque && livreur.actif) {
+        livreur.statut = "AVAILABLE";
+      }
+    }
+
+    // Sauvegarder
+    await commande.save();
+    await livreur.save();
+
+    // ==========================================
+    // NOTIFICATIONS TEMPS RÉEL
+    // ==========================================
+
+    const io = req.app.get("io");
+
+    if (io) {
+      const notification = {
+        id: commande._id.toString(),
+        statusCommande: commande.statusCommande,
+        statutLivraison: "SEARCHING",
+        livreurId: null,
+        message: "La commande est de nouveau disponible.",
+      };
+
+      // Informer le client
+      if (commande.client?.userId) {
+        io.to(
+          `user:${commande.client.userId.toString()}`
+        ).emit("commande_update", notification);
+      }
+
+      // Informer les personnes suivant cette commande
+      io.to(
+        `commande:${commande._id}`
+      ).emit("commande_update", notification);
+
+      // Informer les livreurs qu'une commande est disponible
+      io.emit("nouvelle_commande_livraison", {
+        commandeId: commande._id.toString(),
+        ville: commande.client.ville,
+        adresse: commande.client.adresse,
+        totalProduits: commande.totalProduits,
+        panier: commande.panier,
+      });
+    }
+
+    return res.status(200).json({
+      message:
+        "Course abandonnée avec succès. Elle est maintenant disponible pour les autres livreurs.",
+      commande,
+    });
+
+  } catch (error) {
+    console.error("ABANDONNER COMMANDE ERROR:", error);
+
+    return res.status(500).json({
+      message: "Erreur serveur",
+    });
+  }
+};
+
+
+
+// =====================================================
+// SIGNALER UNE LIVRAISON IMPOSSIBLE
+// ACCEPTED / PICKING_UP / IN_DELIVERY
+// =====================================================
+
+exports.signalerAnnulation = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { motif } = req.body;
+
+    if (!motif || !motif.trim()) {
+      return res.status(400).json({
+        message: "Veuillez indiquer le motif du signalement.",
+      });
+    }
+
+    if (motif.trim().length > 500) {
+      return res.status(400).json({
+        message: "Le motif ne doit pas dépasser 500 caractères.",
+      });
+    }
+
+    const commande = await Commandeapi.findById(id);
+
+    if (!commande) {
+      return res.status(404).json({
+        message: "Commande introuvable",
+      });
+    }
+
+    // Vérifier que le livreur est bien affecté
+    if (
+      !commande.livraison?.livreurId ||
+      commande.livraison.livreurId.toString() !==
+        req.livreur._id.toString()
+    ) {
+      return res.status(403).json({
+        message: "Cette commande ne vous est pas attribuée.",
+      });
+    }
+
+    // Vérifier l'étape de livraison
+    const statutsAutorises = [
+      "ACCEPTED",
+      "PICKING_UP",
+      "IN_DELIVERY",
+    ];
+
+    const ancienneEtape = commande.livraison.statut;
+
+    if (!statutsAutorises.includes(ancienneEtape)) {
+      return res.status(400).json({
+        message: "Impossible de signaler un problème à cette étape.",
+        statut: ancienneEtape,
+      });
+    }
+
+    if (
+      commande.statusCommande === "CANCELLED" ||
+      commande.statusCommande === "DELIVERED"
+    ) {
+      return res.status(400).json({
+        message: "Cette commande est déjà terminée ou annulée.",
+      });
+    }
+
+    if (commande.demandeAnnulation?.statut === "PENDING") {
+      return res.status(409).json({
+        message: "Une demande est déjà en attente pour cette commande.",
+      });
+    }
+
+    const livreur = await Livreur.findById(req.livreur._id);
+
+    if (!livreur) {
+      return res.status(404).json({
+        message: "Livreur introuvable",
+      });
+    }
+
+    const maintenant = new Date();
+
+    // Enregistrer la demande
+    commande.demandeAnnulation = {
+      statut: "PENDING",
+      motif: motif.trim(),
+      livreurId: livreur._id,
+      etape: ancienneEtape,
+      date: maintenant,
+      traiteAt: null,
+      commentaireAdmin: "",
+    };
+
+    // Retirer le livreur de la commande.
+    // La commande reste bloquée en attente de décision admin.
+    commande.livraison.livreurId = null;
+    commande.livraison.assigneeAt = null;
+    commande.livraison.accepteAt = null;
+
+    // Libérer le livreur uniquement si cette commande
+    // était sa commande actuellement en route.
+    if (
+      livreur.commandeActuelle &&
+      livreur.commandeActuelle.toString() === commande._id.toString()
+    ) {
+      livreur.commandeActuelle = null;
+    }
+
+    // Ne pas rendre disponible un livreur bloqué ou désactivé.
+    // Ne pas modifier son statut s'il a une autre commande en route.
+    if (
+      !livreur.commandeActuelle &&
+      !livreur.bloque &&
+      livreur.actif
+    ) {
+      livreur.statut = "AVAILABLE";
+    } else if (!livreur.actif || livreur.bloque) {
+      livreur.statut = "OFFLINE";
+    }
+
+    await commande.save();
+    await livreur.save();
+
+    // ==========================================
+    // NOTIFICATIONS SOCKET.IO
+    // ==========================================
+
+    const io = req.app.get("io");
+
+    if (io) {
+      const notification = {
+        commandeId: commande._id.toString(),
+        numeroCommande: commande.numeroCommande,
+        client: commande.client,
+        livreur: {
+          id: livreur._id.toString(),
+          username: livreur.username,
+          telephone: livreur.telephone,
+        },
+        motif: motif.trim(),
+        etape: ancienneEtape,
+        statutDemande: "PENDING",
+        date: maintenant,
+        message: "Un livreur signale une livraison impossible.",
+      };
+
+      // Informer les administrateurs
+      io.to("admin").emit(
+        "demande_annulation_livraison",
+        notification
+      );
+
+      // Informer le client
+      if (commande.client?.userId) {
+        io.to(`user:${commande.client.userId}`).emit(
+          "commande_update",
+          {
+            id: commande._id.toString(),
+            statutDemandeAnnulation: "PENDING",
+            message: "Un problème de livraison a été signalé. Votre commande est en attente de décision.",
+          }
+        );
+      }
+
+      // Informer les personnes qui suivent la commande
+      io.to(`commande:${commande._id}`).emit(
+        "commande_update",
+        {
+          id: commande._id.toString(),
+          statutDemandeAnnulation: "PENDING",
+          message: "Un problème de livraison a été signalé.",
+        }
+      );
+    }
+
+    return res.status(200).json({
+      message: "Signalement envoyé. L'administrateur doit maintenant examiner la situation.",
+      demandeAnnulation: commande.demandeAnnulation,
+      commande,
+    });
+
+  } catch (error) {
+    console.error("SIGNALER ANNULATION ERROR:", error);
+
+    return res.status(500).json({
+      message: "Erreur serveur lors du signalement.",
+    });
+  }
+};
+

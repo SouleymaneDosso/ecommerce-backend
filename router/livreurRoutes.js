@@ -88,6 +88,15 @@ router.put(
   livreurController.livrerCommande,
 );
 
+router.put(
+  "/commande/:id/signaler-annulation",
+  authLivreur,
+  livreurController.signalerAnnulation
+);
+
+
+router.put("/commande/:id/abandonner", authLivreur, livreurController.abandonnerCommande);
+
 // =====================================================
 // ADMIN
 // =====================================================

@@ -97,6 +97,8 @@ const {
   annulerCommandeAdmin,
   mettreAJourLocalisationClient,
   rechercherCommandeParNumero,
+  getDemandesAnnulationAdmin,
+  refuserDemandeAnnulationAdmin,
 } = require("../controller/commandeController");
 
 const authClient = require("../authentification/authClient");
@@ -174,6 +176,12 @@ router.get(
   getCommandesAdmin,
 );
 
+router.get(
+  "/admin/commandes/demandes-annulation",
+  authAdmin,
+  getDemandesAnnulationAdmin,
+);
+
 // Confirmer un paiement
 router.put(
   "/admin/commandes/:id/valider-paiement",
@@ -216,4 +224,9 @@ router.put(
   annulerCommandeAdmin,
 );
 
+router.put(
+  "/admin/commandes/:id/refuser-annulation",
+  authAdmin,
+  refuserDemandeAnnulationAdmin,
+);
 module.exports = router;

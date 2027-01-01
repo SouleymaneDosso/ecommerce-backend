@@ -164,6 +164,16 @@ io.on("connection", (socket) => {
     console.log(`👤 ${socket.id} rejoint ${room}`);
   });
 
+
+  // ====================================================
+// SALON ADMINISTRATEUR
+// ====================================================
+
+if (socket.data.role === "admin") {
+  socket.join("admin");
+  console.log(`👑 Administrateur connecté au salon admin : ${socket.id}`);
+}
+
   // ====================================================
   // SALON COMMANDE
   // ====================================================

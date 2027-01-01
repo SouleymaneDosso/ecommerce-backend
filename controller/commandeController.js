@@ -31,7 +31,7 @@ const livreurEnCharge = (commande) =>
   ["ACCEPTED", "PICKING_UP", "IN_DELIVERY", "DELIVERED"].includes(
     commande.livraison.statut,
   );
-  
+
 const notifierClient = (req, commande, donnees = {}) => {
   const io = req.app.get("io");
 
@@ -998,6 +998,36 @@ const marquerCommeLivre = async (req, res) => {
   }
 };
 
+
+// ==========================================
+// DEMANDES D'ANNULATION - ADMIN
+// ==========================================
+
+const getDemandesAnnulationAdmin = async (req, res) => {
+  try {
+    const demandes = await Commandeapi.find({
+      "demandeAnnulation.statut": "PENDING",
+    })
+      .populate({
+        path: "demandeAnnulation.livreurId",
+        select: "username telephone",
+      })
+      .sort({ "demandeAnnulation.date": -1 })
+      .lean();
+
+    return res.status(200).json({
+      total: demandes.length,
+      demandes,
+    });
+  } catch (err) {
+    console.error("GET DEMANDES ANNULATION ERROR:", err);
+
+    return res.status(500).json({
+      message: "Erreur lors de la récupération des demandes.",
+    });
+  }
+};
+
 // ==========================================
 // ANNULER COMMANDE ADMIN
 // RESTITUTION DU STOCK UNE SEULE FOIS
@@ -1019,7 +1049,7 @@ const annulerCommandeAdmin = async (req, res) => {
         throw creerErreur("Commande introuvable", 404);
       }
 
-       if (livreurEnCharge(commande)) {
+      if (livreurEnCharge(commande)) {
         throw creerErreur("Un livreur gère déjà cette commande.", 409);
       }
 
@@ -1028,7 +1058,9 @@ const annulerCommandeAdmin = async (req, res) => {
       }
 
       if (commande.statusCommande === "DELIVERED") {
-        throw creerErreur("Une commande déjà livrée ne peut pas être annulée.");
+        throw creerErreur(
+          "Une commande déjà livrée ne peut pas être annulée.",
+        );
       }
 
       if (commande.statusCommande === "SHIPPED") {
@@ -1037,15 +1069,31 @@ const annulerCommandeAdmin = async (req, res) => {
         );
       }
 
-      // Restituer uniquement si le stock avait bien été réservé
-      // et n'a pas déjà été restitué.
-      if (commande.stockReserve === true && commande.stockRestitue !== true) {
+      // Restitution du stock une seule fois.
+      if (
+        commande.stockReserve === true &&
+        commande.stockRestitue !== true
+      ) {
         await appliquerStockCommande(commande, session, 1);
-
         commande.stockRestitue = true;
       }
 
       commande.statusCommande = "CANCELLED";
+
+      // Annuler également le statut de livraison.
+      if (commande.livraison) {
+        commande.livraison.statut = "CANCELLED";
+        commande.livraison.livreurId = null;
+        commande.livraison.assigneeAt = null;
+        commande.livraison.accepteAt = null;
+      }
+
+      // Si une demande était en attente, elle est approuvée.
+      if (commande.demandeAnnulation?.statut === "PENDING") {
+        commande.demandeAnnulation.statut = "APPROVED";
+        commande.demandeAnnulation.traiteAt = new Date();
+        commande.demandeAnnulation.commentaireAdmin = raison || "";
+      }
 
       if (raison) {
         commande.commentaireAnnulation = raison;
@@ -1055,8 +1103,24 @@ const annulerCommandeAdmin = async (req, res) => {
     });
 
     notifierClient(req, commande, {
+      statutLivraison: "CANCELLED",
+      statutDemandeAnnulation:
+        commande.demandeAnnulation?.statut || "NONE",
       raisonAnnulation: raison || "",
     });
+
+    const io = req.app.get("io");
+
+    if (io) {
+      io.to(`commande:${commande._id}`).emit("commande_update", {
+        id: commande._id.toString(),
+        statusCommande: "CANCELLED",
+        statutLivraison: "CANCELLED",
+        statutDemandeAnnulation:
+          commande.demandeAnnulation?.statut || "NONE",
+        raisonAnnulation: raison || "",
+      });
+    }
 
     return res.status(200).json({
       message:
@@ -1075,6 +1139,94 @@ const annulerCommandeAdmin = async (req, res) => {
     await session.endSession();
   }
 };
+
+// ==========================================
+// REFUSER UNE DEMANDE D'ANNULATION - ADMIN
+// REMETTRE LA COMMANDE À DISPOSITION
+// ==========================================
+
+const refuserDemandeAnnulationAdmin = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { commentaireAdmin } = req.body;
+
+    const commande = await Commandeapi.findById(id);
+
+    if (!commande) {
+      return res.status(404).json({
+        message: "Commande introuvable.",
+      });
+    }
+
+    if (commande.demandeAnnulation?.statut !== "PENDING") {
+      return res.status(409).json({
+        message: "Aucune demande en attente pour cette commande.",
+      });
+    }
+
+    if (
+      commande.statusCommande !== "CONFIRMED" ||
+      commande.statusCommande === "CANCELLED"
+    ) {
+      return res.status(409).json({
+        message:
+          "Cette commande ne peut pas être remise à disposition dans son état actuel.",
+      });
+    }
+
+    if (commande.livraison?.livreurId) {
+      return res.status(409).json({
+        message: "Un livreur est déjà affecté à cette commande.",
+      });
+    }
+
+    commande.demandeAnnulation.statut = "REJECTED";
+    commande.demandeAnnulation.traiteAt = new Date();
+    commande.demandeAnnulation.commentaireAdmin =
+      commentaireAdmin || "";
+
+    commande.livraison.statut = "SEARCHING";
+    commande.livraison.livreurId = null;
+    commande.livraison.assigneeAt = null;
+    commande.livraison.accepteAt = null;
+
+    await commande.save();
+
+    const io = req.app.get("io");
+
+    notifierClient(req, commande, {
+      statutLivraison: "SEARCHING",
+      statutDemandeAnnulation: "REJECTED",
+      commentaireAdmin: commentaireAdmin || "",
+      message:
+        "La demande de problème de livraison a été examinée. La commande est remise à disposition.",
+    });
+
+    if (io) {
+      io.to(`commande:${commande._id}`).emit("commande_update", {
+        id: commande._id.toString(),
+        statutLivraison: "SEARCHING",
+        statutDemandeAnnulation: "REJECTED",
+        commentaireAdmin: commentaireAdmin || "",
+      });
+
+      // Informer les livreurs qu'une commande est à nouveau disponible.
+      io.emit("nouvelle_commande_livraison", commande);
+    }
+
+    return res.status(200).json({
+      message: "Demande refusée. La commande est à nouveau disponible.",
+      commande,
+    });
+  } catch (err) {
+    console.error("REFUS DEMANDE ANNULATION ERROR:", err);
+
+    return res.status(500).json({
+      message: "Erreur lors du refus de la demande.",
+    });
+  }
+};
+
 
 // ==========================================
 // POSITION GPS CLIENT
@@ -1202,12 +1354,14 @@ module.exports = {
   creerCommande,
   getCommandeById,
   getCommandesAdmin,
+  getDemandesAnnulationAdmin,
   paiementSemi,
   marquerCommeExpedie,
   confirmerPaiementAdmin,
   rejeterPaiementAdmin,
   confirmerCommandeCOD,
   marquerCommeLivre,
+   refuserDemandeAnnulationAdmin,
   annulerCommandeAdmin,
   mettreAJourLocalisationClient,
   rechercherCommandeParNumero,

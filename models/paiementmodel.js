@@ -227,7 +227,7 @@ const CommandeSchema = new mongoose.Schema(
         ],
         default: "NOT_STARTED",
       },
-       abandons: [
+      abandons: [
         {
           _id: false,
           livreurId: {
@@ -239,6 +239,53 @@ const CommandeSchema = new mongoose.Schema(
           date: { type: Date, default: Date.now },
         },
       ],
+    },
+
+    /* =========================
+   DEMANDE D'ANNULATION LIVRAISON
+   ========================= */
+
+    demandeAnnulation: {
+      statut: {
+        type: String,
+        enum: ["NONE", "PENDING", "APPROVED", "REJECTED"],
+        default: "NONE",
+      },
+
+      motif: {
+        type: String,
+        trim: true,
+        maxlength: 500,
+        default: "",
+      },
+
+      livreurId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Livreur",
+        default: null,
+      },
+      etape: {
+        type: String,
+        enum: ["ACCEPTED", "PICKING_UP", "IN_DELIVERY"],
+        default: null,
+      },
+
+      date: {
+        type: Date,
+        default: null,
+      },
+
+      traiteAt: {
+        type: Date,
+        default: null,
+      },
+
+      commentaireAdmin: {
+        type: String,
+        trim: true,
+        maxlength: 500,
+        default: "",
+      },
     },
 
     totalProduits: {
@@ -282,25 +329,25 @@ const CommandeSchema = new mongoose.Schema(
         "CONFIRMED",
         "DELIVERED",
         "SHIPPED",
-         "CANCELLED",
+        "CANCELLED",
       ],
       default: "PENDING",
     },
     // Suivi de la réservation du stock
-stockReserve: {
-  type: Boolean,
-  default: false,
-},
+    stockReserve: {
+      type: Boolean,
+      default: false,
+    },
 
-// Empêche de restituer le stock plusieurs fois
-stockRestitue: {
-  type: Boolean,
-  default: false,
-},
-commentaireAnnulation: {
-  type: String,
-  default: "",
-},
+    // Empêche de restituer le stock plusieurs fois
+    stockRestitue: {
+      type: Boolean,
+      default: false,
+    },
+    commentaireAnnulation: {
+      type: String,
+      default: "",
+    },
   },
   {
     timestamps: true,
@@ -314,5 +361,7 @@ CommandeSchema.index({ "client.userId": 1 });
 CommandeSchema.index({ statusCommande: 1 });
 CommandeSchema.index({ "paiementsRecus._id": 1 });
 CommandeSchema.index({ numeroCommande: 1 }, { unique: true, sparse: true });
+CommandeSchema.index({ "demandeAnnulation.statut": 1 });
+CommandeSchema.index({ "demandeAnnulation.livreurId": 1 });
 
 module.exports = mongoose.model("Commandeapi", CommandeSchema);

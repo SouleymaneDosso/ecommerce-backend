@@ -267,8 +267,8 @@ const creerCommande = async (req, res) => {
     await session.withTransaction(async () => {
       nouvelleCommande = new Commandeapi({
         client: {
-          userId: req.auth.userId,
           ...client,
+          userId: req.auth.userId,
         },
 
         panier: panierSnapshot,
@@ -939,6 +939,8 @@ const marquerCommeLivre = async (req, res) => {
       }
 
       commande.statusCommande = "DELIVERED";
+      commande.livraison.statut = "DELIVERED";
+      commande.livraison.livreAt = commande.livraison.livreAt || new Date();
 
       // Le stock a été réservé à la création.
       // Aucune décrémentation à la livraison.
@@ -946,7 +948,7 @@ const marquerCommeLivre = async (req, res) => {
       await commande.save({ session });
     });
 
-    notifierClient(req, commande);
+    notifierClient(req, commande, { statutLivraison: "DELIVERED" });
 
     User.findById(commande.client.userId)
       .then((clientUser) => {

@@ -438,6 +438,10 @@ const getCommandesAdmin = async (req, res) => {
     const total = await Commandeapi.countDocuments();
 
     const commandes = await Commandeapi.find()
+      .populate({
+        path: "livraison.livreurId",
+        select: "username telephone",
+      })
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit)
@@ -868,7 +872,7 @@ const marquerCommeExpedie = async (req, res) => {
       });
     }
 
-     if (livreurEnCharge(commande)) {
+    if (livreurEnCharge(commande)) {
       return res.status(409).json({
         message: "Un livreur gère déjà cette commande.",
       });
@@ -923,7 +927,7 @@ const marquerCommeLivre = async (req, res) => {
         throw creerErreur("Commande introuvable", 404);
       }
 
-       if (livreurEnCharge(commande)) {
+      if (livreurEnCharge(commande)) {
         throw creerErreur("Un livreur gère déjà cette commande.", 409);
       }
 
@@ -998,7 +1002,6 @@ const marquerCommeLivre = async (req, res) => {
   }
 };
 
-
 // ==========================================
 // DEMANDES D'ANNULATION - ADMIN
 // ==========================================
@@ -1058,9 +1061,7 @@ const annulerCommandeAdmin = async (req, res) => {
       }
 
       if (commande.statusCommande === "DELIVERED") {
-        throw creerErreur(
-          "Une commande déjà livrée ne peut pas être annulée.",
-        );
+        throw creerErreur("Une commande déjà livrée ne peut pas être annulée.");
       }
 
       if (commande.statusCommande === "SHIPPED") {
@@ -1070,10 +1071,7 @@ const annulerCommandeAdmin = async (req, res) => {
       }
 
       // Restitution du stock une seule fois.
-      if (
-        commande.stockReserve === true &&
-        commande.stockRestitue !== true
-      ) {
+      if (commande.stockReserve === true && commande.stockRestitue !== true) {
         await appliquerStockCommande(commande, session, 1);
         commande.stockRestitue = true;
       }
@@ -1104,8 +1102,7 @@ const annulerCommandeAdmin = async (req, res) => {
 
     notifierClient(req, commande, {
       statutLivraison: "CANCELLED",
-      statutDemandeAnnulation:
-        commande.demandeAnnulation?.statut || "NONE",
+      statutDemandeAnnulation: commande.demandeAnnulation?.statut || "NONE",
       raisonAnnulation: raison || "",
     });
 
@@ -1116,8 +1113,7 @@ const annulerCommandeAdmin = async (req, res) => {
         id: commande._id.toString(),
         statusCommande: "CANCELLED",
         statutLivraison: "CANCELLED",
-        statutDemandeAnnulation:
-          commande.demandeAnnulation?.statut || "NONE",
+        statutDemandeAnnulation: commande.demandeAnnulation?.statut || "NONE",
         raisonAnnulation: raison || "",
       });
     }
@@ -1182,8 +1178,7 @@ const refuserDemandeAnnulationAdmin = async (req, res) => {
 
     commande.demandeAnnulation.statut = "REJECTED";
     commande.demandeAnnulation.traiteAt = new Date();
-    commande.demandeAnnulation.commentaireAdmin =
-      commentaireAdmin || "";
+    commande.demandeAnnulation.commentaireAdmin = commentaireAdmin || "";
 
     commande.livraison.statut = "SEARCHING";
     commande.livraison.livreurId = null;
@@ -1226,7 +1221,6 @@ const refuserDemandeAnnulationAdmin = async (req, res) => {
     });
   }
 };
-
 
 // ==========================================
 // POSITION GPS CLIENT
@@ -1361,7 +1355,7 @@ module.exports = {
   rejeterPaiementAdmin,
   confirmerCommandeCOD,
   marquerCommeLivre,
-   refuserDemandeAnnulationAdmin,
+  refuserDemandeAnnulationAdmin,
   annulerCommandeAdmin,
   mettreAJourLocalisationClient,
   rechercherCommandeParNumero,

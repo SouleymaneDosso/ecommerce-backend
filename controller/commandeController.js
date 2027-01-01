@@ -25,6 +25,13 @@ const creerErreur = (message, status = 400) => {
   return error;
 };
 
+// ⬇️ AJOUTER
+const livreurEnCharge = (commande) =>
+  Boolean(commande.livraison?.livreurId) &&
+  ["ACCEPTED", "PICKING_UP", "IN_DELIVERY", "DELIVERED"].includes(
+    commande.livraison.statut,
+  );
+  
 const notifierClient = (req, commande, donnees = {}) => {
   const io = req.app.get("io");
 
@@ -861,6 +868,12 @@ const marquerCommeExpedie = async (req, res) => {
       });
     }
 
+     if (livreurEnCharge(commande)) {
+      return res.status(409).json({
+        message: "Un livreur gère déjà cette commande.",
+      });
+    }
+
     if (commande.statusCommande === "CANCELLED") {
       return res.status(400).json({
         message: "Une commande annulée ne peut pas être expédiée.",
@@ -908,6 +921,10 @@ const marquerCommeLivre = async (req, res) => {
 
       if (!commande) {
         throw creerErreur("Commande introuvable", 404);
+      }
+
+       if (livreurEnCharge(commande)) {
+        throw creerErreur("Un livreur gère déjà cette commande.", 409);
       }
 
       if (commande.statusCommande === "DELIVERED") {
@@ -1000,6 +1017,10 @@ const annulerCommandeAdmin = async (req, res) => {
 
       if (!commande) {
         throw creerErreur("Commande introuvable", 404);
+      }
+
+       if (livreurEnCharge(commande)) {
+        throw creerErreur("Un livreur gère déjà cette commande.", 409);
       }
 
       if (commande.statusCommande === "CANCELLED") {

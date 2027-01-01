@@ -227,6 +227,18 @@ const CommandeSchema = new mongoose.Schema(
         ],
         default: "NOT_STARTED",
       },
+       abandons: [
+        {
+          _id: false,
+          livreurId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Livreur",
+          },
+          motif: { type: String, trim: true, maxlength: 300 },
+          etape: String,
+          date: { type: Date, default: Date.now },
+        },
+      ],
     },
 
     totalProduits: {

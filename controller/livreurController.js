@@ -846,6 +846,96 @@ exports.recupererCommande = async (req, res) => {
 // IN_DELIVERY → DELIVERED
 // =====================================================
 
+// exports.livrerCommande = async (req, res) => {
+//   try {
+//     const { id } = req.params;
+
+//     const commande = await Commandeapi.findById(id);
+
+//     if (!commande) {
+//       return res.status(404).json({
+//         message: "Commande introuvable",
+//       });
+//     }
+
+//     if (
+//       !commande.livraison?.livreurId ||
+//       commande.livraison.livreurId.toString() !==
+//         req.livreur._id.toString()
+//     ) {
+//       return res.status(403).json({
+//         message: "Cette commande ne vous est pas attribuée",
+//       });
+//     }
+
+//     if (commande.livraison.statut !== "IN_DELIVERY") {
+//       return res.status(400).json({
+//         message:
+//           "Cette commande n'est pas en cours de livraison",
+//         statut: commande.livraison.statut,
+//       });
+//     }
+
+//     commande.livraison.statut = "DELIVERED";
+//     commande.livraison.livreAt = new Date();
+
+//     const livreur = await Livreur.findById(req.livreur._id);
+
+//     if (!livreur) {
+//       return res.status(404).json({
+//         message: "Livreur introuvable",
+//       });
+//     }
+
+//     // =====================================================
+//     // LIBÉRER LA COMMANDE ACTUELLE
+//     // =====================================================
+
+//     if (
+//       livreur.commandeActuelle &&
+//       livreur.commandeActuelle.toString() ===
+//         commande._id.toString()
+//     ) {
+//       livreur.commandeActuelle = null;
+//     }
+
+//     livreur.statut = "AVAILABLE";
+
+//     await commande.save();
+//     await livreur.save();
+
+//     const io = req.app.get("io");
+
+//     if (io && commande.client?.userId) {
+//       const notification = {
+//         id: commande._id.toString(),
+//         statutLivraison: "DELIVERED",
+//         livreurId: livreur._id.toString(),
+//       };
+
+//       io.to(
+//         `user:${commande.client.userId.toString()}`,
+//       ).emit("commande_update", notification);
+
+//       io.to(
+//         `commande:${commande._id}`,
+//       ).emit("commande_update", notification);
+//     }
+
+//     return res.status(200).json({
+//       message: "Commande livrée avec succès",
+//       commande,
+//     });
+//   } catch (error) {
+//     console.error("LIVRER COMMANDE ERROR:", error);
+
+//     return res.status(500).json({
+//       message: "Erreur serveur",
+//     });
+//   }
+// };
+
+
 exports.livrerCommande = async (req, res) => {
   try {
     const { id } = req.params;
@@ -858,6 +948,7 @@ exports.livrerCommande = async (req, res) => {
       });
     }
 
+    // Vérifier que la commande appartient au livreur
     if (
       !commande.livraison?.livreurId ||
       commande.livraison.livreurId.toString() !==
@@ -868,16 +959,54 @@ exports.livrerCommande = async (req, res) => {
       });
     }
 
+    // Vérifier que la commande est en livraison
     if (commande.livraison.statut !== "IN_DELIVERY") {
       return res.status(400).json({
-        message:
-          "Cette commande n'est pas en cours de livraison",
+        message: "Cette commande n'est pas en cours de livraison",
         statut: commande.livraison.statut,
       });
     }
 
+    // ==========================================
+    // GESTION DU PAIEMENT
+    // ==========================================
+
+    if (commande.modePaiement === "cod") {
+      // Paiement effectué à la livraison
+      commande.isPaid = true;
+      commande.paidAt = new Date();
+
+    } else {
+      // Pour full et installments, l'admin
+      // doit avoir validé tous les paiements.
+      const tousLesPaiementsSontRegles =
+        commande.paiements.length > 0 &&
+        commande.paiements.every(
+          (paiement) => paiement.status === "PAID"
+        );
+
+      if (
+        !tousLesPaiementsSontRegles ||
+        !commande.isPaid
+      ) {
+        return res.status(400).json({
+          message:
+            "Tous les paiements doivent être validés par l'administrateur avant la livraison.",
+        });
+      }
+    }
+
+    // ==========================================
+    // CONFIRMER LA LIVRAISON
+    // ==========================================
+
+    commande.statusCommande = "DELIVERED";
     commande.livraison.statut = "DELIVERED";
     commande.livraison.livreAt = new Date();
+
+    // ==========================================
+    // LIBÉRER LE LIVREUR
+    // ==========================================
 
     const livreur = await Livreur.findById(req.livreur._id);
 
@@ -886,10 +1015,6 @@ exports.livrerCommande = async (req, res) => {
         message: "Livreur introuvable",
       });
     }
-
-    // =====================================================
-    // LIBÉRER LA COMMANDE ACTUELLE
-    // =====================================================
 
     if (
       livreur.commandeActuelle &&
@@ -901,24 +1026,32 @@ exports.livrerCommande = async (req, res) => {
 
     livreur.statut = "AVAILABLE";
 
+    // Sauvegarder
     await commande.save();
     await livreur.save();
+
+    // ==========================================
+    // NOTIFICATION CLIENT
+    // ==========================================
 
     const io = req.app.get("io");
 
     if (io && commande.client?.userId) {
       const notification = {
         id: commande._id.toString(),
-        statutLivraison: "DELIVERED",
+        statusCommande: commande.statusCommande,
+        statutLivraison: commande.livraison.statut,
+        isPaid: commande.isPaid,
+        paidAt: commande.paidAt,
         livreurId: livreur._id.toString(),
       };
 
       io.to(
-        `user:${commande.client.userId.toString()}`,
+        `user:${commande.client.userId.toString()}`
       ).emit("commande_update", notification);
 
       io.to(
-        `commande:${commande._id}`,
+        `commande:${commande._id}`
       ).emit("commande_update", notification);
     }
 
@@ -926,6 +1059,7 @@ exports.livrerCommande = async (req, res) => {
       message: "Commande livrée avec succès",
       commande,
     });
+
   } catch (error) {
     console.error("LIVRER COMMANDE ERROR:", error);
 
@@ -934,6 +1068,7 @@ exports.livrerCommande = async (req, res) => {
     });
   }
 };
+
 
 // =====================================================
 // ADMIN — LISTE DES LIVREURS

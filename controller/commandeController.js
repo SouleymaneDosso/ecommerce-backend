@@ -223,6 +223,36 @@ const creerCommande = async (req, res) => {
   try {
     const { client, panier, modePaiement, servicePaiement } = req.body;
 
+    // Récupération et validation de la position GPS du client
+    const gps = client?.localisation || {};
+
+    const latitude = Number(gps.latitude);
+    const longitude = Number(gps.longitude);
+
+    const gpsValide =
+      gps.latitude !== undefined &&
+      gps.latitude !== null &&
+      gps.longitude !== undefined &&
+      gps.longitude !== null &&
+      Number.isFinite(latitude) &&
+      Number.isFinite(longitude) &&
+      latitude >= -90 &&
+      latitude <= 90 &&
+      longitude >= -180 &&
+      longitude <= 180;
+
+    const localisationClient = gpsValide
+      ? {
+          latitude,
+          longitude,
+          derniereMiseAJour: new Date(),
+        }
+      : {
+          latitude: null,
+          longitude: null,
+          derniereMiseAJour: null,
+        };
+
     if (!client || !Array.isArray(panier) || panier.length === 0) {
       throw creerErreur("Client et panier requis");
     }
@@ -276,6 +306,15 @@ const creerCommande = async (req, res) => {
         client: {
           ...client,
           userId: req.auth.userId,
+          localisation: {
+            latitude: client?.localisation?.latitude ?? null,
+            longitude: client?.localisation?.longitude ?? null,
+            derniereMiseAJour:
+              client?.localisation?.latitude != null &&
+              client?.localisation?.longitude != null
+                ? new Date()
+                : null,
+          },
         },
 
         panier: panierSnapshot,
